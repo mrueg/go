@@ -241,3 +241,21 @@ func ExampleCrossOriginProtection() {
 
 	log.Fatal(srv.ListenAndServe())
 }
+
+func ExampleNegotiateContent() {
+	// Client side:
+	r, _ := http.NewRequest("", "http://www.google.com/robots.txt", http.NoBody)
+	r.Header.Set("Accept", "text/*;q=0.3, text/html;q=0.7, text/html;level=1, text/html;level=2;q=0.4, */*;q=0.5")
+
+	// Server side:
+	negotiated := http.NegotiateContent(r.Header.Values("Accept"), []string{"text/html", "text/html;level=1"})
+	if negotiated == "" {
+		// Handle lack of agreement or bad accept headers, either by choosing a
+		// default or responding with 416, 406, etc.
+	}
+
+	fmt.Println(negotiated)
+
+	// Output:
+	//  text/html;level=1
+}
