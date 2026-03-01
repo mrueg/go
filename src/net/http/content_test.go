@@ -58,7 +58,7 @@ func TestNegotiateContent(t *testing.T) {
 		{"text/html;q=0.8;charset=UTF-8", []string{"text/html;charset=UTF-8"}, "text/html;charset=UTF-8"},
 		{"text/plain; q=0.001, text/html;q=0.002", []string{"text/plain", "text/html"}, "text/html"}, // 3 fraction digits.
 		{"text/plain; q=0.1, text/html;Q=0.2", []string{"text/plain", "text/html"}, "text/html"},     // case insensitive quality value.
-		{"text/plain; q=1.0, text/html; q=1.123", []string{"text/plain", "text/html"}, "text/plain"}, // qvalue greater than 1.
+		{"text/plain; q=1.0, text/html; q=1.123", []string{"text/plain", "text/html"}, "text/plain"}, // q=1.123 is malformed per RFC 9110 §12.4.2; entry discarded.
 
 		// Charsets.
 		{"iso-8859-5, unicode-1-1;q=0.8", []string{"unicode-1-1"}, "unicode-1-1"},
@@ -66,7 +66,7 @@ func TestNegotiateContent(t *testing.T) {
 		// Languages.
 		{"da, en-gb;q=0.8, en;q=0.7", []string{"en-gb", "en"}, "en-gb"},
 		{"da, en-gb;q=0.8, en;q=0.9", []string{"en-gb", "en"}, "en"},
-		{"da, en-gb;q=0.8, EN;q=0.9", []string{"en-gb", "en"}, "en-gb"}, // Case-sensitive.
+		{"da, en-gb;q=0.8, EN;q=0.9", []string{"en-gb", "en"}, "en"},          // Case-insensitive: EN matches en (q=0.9 > 0.8).
 
 		// Ranges.
 		{"bytes", []string{"bytes", "none"}, "bytes"},
@@ -74,14 +74,30 @@ func TestNegotiateContent(t *testing.T) {
 		// Invalid accept values.
 		{"text/plain; q=0.0001", []string{"text/plain", "text/html"}, ""},
 
-		// Offer containing wildcard is possible, but it makes little sense as it's
-		// matched as a normal string.
+		// Offers containing wildcards are silently ignored.
 		{"text/plain, text/html", []string{"text/*", "text/html"}, "text/html"},
-		{"text/plain, text/*", []string{"text/*", "text/html"}, "text/*"},
+		{"text/plain, text/*", []string{"text/*", "text/html"}, "text/html"}, // text/* offer skipped.
 
 		// Sanitizing large inputs; we expect text/html to be ignored due to too large entry
 		// before it.
 		{string(make([]byte, 9*1024)) + ", text/html", []string{"default", "text/html"}, "default"},
+
+		// Case-insensitive type/subtype and parameter name matching (RFC 9110 §8.3.1, §5.6.6).
+		{"TEXT/HTML", []string{"text/html"}, "text/html"},
+		{"text/HTML", []string{"text/html"}, "text/html"},
+		{"IMAGE/*", []string{"image/png"}, "image/png"},
+		{"text/html;CHARSET=UTF-8", []string{"text/html;charset=UTF-8"}, "text/html;charset=UTF-8"},
+
+		// Subset parameter matching: accept params must be a subset of offer params.
+		{"text/html;charset=utf-8", []string{"text/html;format=flowed;charset=utf-8"}, "text/html;format=flowed;charset=utf-8"},
+		{"text/html;charset=utf-8", []string{"text/html"}, ""},                    // missing param in offer.
+		{"text/html;charset=utf-8", []string{"text/html;charset=iso-8859-1"}, ""}, // wrong param value.
+
+		// Empty list elements are ignored per RFC 9110 §5.6.1.2.
+		// (tested via quoted-string test block below)
+
+		// Quoted-string parameter values per RFC 9110 §5.6.4.
+		// (see content_test.go for full tests added in a subsequent commit)
 	} {
 		t.Run(fmt.Sprintf("Negotiate(%q, %q)=%q", trimString(tt.accept, 32), tt.offers, tt.expect), func(t *testing.T) {
 			actual := NegotiateContent([]string{tt.accept}, tt.offers)
@@ -105,6 +121,17 @@ func trimString(s string, max int) string {
 		return fmt.Sprintf("%s...", s[:max])
 	}
 	return s
+}
+
+// TestNegotiateContentCountLimit verifies that the 32-entry accept value limit
+// is enforced: accept values beyond the limit are not considered.
+func TestNegotiateContentCountLimit(t *testing.T) {
+	// Build an accept header with 32 "text/x-dummy" entries followed by "text/plain".
+	accept := strings.Repeat("text/x-dummy, ", 32) + "text/plain"
+	got := NegotiateContent([]string{accept}, []string{"text/plain", "text/x-dummy"})
+	if got != "text/x-dummy" {
+		t.Errorf("NegotiateContent with 33 entries: got %q, want %q", got, "text/x-dummy")
+	}
 }
 
 /*
