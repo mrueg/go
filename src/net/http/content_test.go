@@ -94,10 +94,18 @@ func TestNegotiateContent(t *testing.T) {
 		{"text/html;charset=utf-8", []string{"text/html;charset=iso-8859-1"}, ""}, // wrong param value.
 
 		// Empty list elements are ignored per RFC 9110 §5.6.1.2.
-		// (tested via quoted-string test block below)
+		{"text/html, , image/png", []string{"image/png", "text/html"}, "image/png"},
+		{"text/html,, image/png", []string{"image/png", "text/html"}, "image/png"},
+		{", text/html", []string{"text/html"}, "text/html"},
+		{"text/html, ", []string{"text/html"}, "text/html"},
 
 		// Quoted-string parameter values per RFC 9110 §5.6.4.
-		// (see content_test.go for full tests added in a subsequent commit)
+		{`text/html;charset="UTF-8"`, []string{"text/html;charset=UTF-8"}, "text/html;charset=UTF-8"},
+		{`text/html;charset="UTF-8"`, []string{"text/html"}, ""},
+		{"text/html;charset=UTF-8", []string{`text/html;charset="UTF-8"`}, `text/html;charset="UTF-8"`},
+		// Quoted-string with backslash-escaped character inside.
+		{`text/html;boundary="a\"b"`, []string{`text/html;boundary=a"b`}, ""},         // offer value contains unquoted DQUOTE (not a valid token); no match
+		{`text/html;boundary="a\"b"`, []string{`text/html;boundary="a\"b"`}, `text/html;boundary="a\"b"`}, // offer also quoted; values match after unquoting
 	} {
 		t.Run(fmt.Sprintf("Negotiate(%q, %q)=%q", trimString(tt.accept, 32), tt.offers, tt.expect), func(t *testing.T) {
 			actual := NegotiateContent([]string{tt.accept}, tt.offers)

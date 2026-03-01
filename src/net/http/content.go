@@ -155,6 +155,35 @@ func skipOWS(s string) string {
 	return s[i:]
 }
 
+// parseQuotedString parses a quoted-string per RFC 9110 §5.6.4.
+// s must start with a DQUOTE. Returns the unescaped value, the remaining
+// string after the closing DQUOTE, and whether parsing succeeded.
+func parseQuotedString(s string) (value, rest string, ok bool) {
+	if len(s) == 0 || s[0] != '"' {
+		return "", s, false
+	}
+	s = s[1:] // consume opening DQUOTE
+	var b []byte
+	for len(s) > 0 {
+		c := s[0]
+		s = s[1:]
+		switch c {
+		case '"':
+			return string(b), s, true
+		case '\\':
+			// quoted-pair: the next byte is used literally.
+			if len(s) == 0 {
+				return "", s, false
+			}
+			b = append(b, s[0])
+			s = s[1:]
+		default:
+			b = append(b, c)
+		}
+	}
+	return "", s, false // unterminated quoted-string
+}
+
 func indexMediaRange(s string) (i int) {
 	for ; i < len(s); i++ {
 		b := s[i]
@@ -206,9 +235,10 @@ func expectQualityValue(s string) (q float64, rest string) {
 		d *= 10
 	}
 	if q == 1 {
-		// qvalue that starts with 1 may not have any non-0 digits
-		// in the fractional component. Normalize to 1, but consume the
-		// potential non-zero digits from the input.
+		// RFC 9110 §12.4.2: q=1 allows only '0' fractional digits (e.g. "1.000").
+		if n != 0 {
+			return -1, s[i:]
+		}
 		return 1, s[i:]
 	}
 	return q + float64(n)/float64(d), s[i:]
@@ -255,6 +285,14 @@ func parseMediaType(s string) (typeSubtype string, params []param) {
 		}
 		pName := strings.ToLower(paramStr[:eqIdx])
 		pValue := paramStr[eqIdx+1:]
+		if pValue == "" && len(s) > 0 && s[0] == '"' {
+			// Quoted-string value per RFC 9110 §5.6.4.
+			var ok bool
+			pValue, s, ok = parseQuotedString(s)
+			if !ok {
+				break
+			}
+		}
 		params = append(params, param{name: pName, value: pValue})
 	}
 	return typeSubtype, params
@@ -278,9 +316,14 @@ loop:
 			var v qValue
 			s = skipOWS(s)
 
-			// Mandatory media-range.
+			// Mandatory media-range. Empty list elements are ignored per RFC 9110 §5.6.1.2.
 			i := indexMediaRange(s)
 			if i == 0 {
+				if len(s) > 0 && s[0] == ',' {
+					// Empty list element; skip it.
+					s = s[1:]
+					continue
+				}
 				// End of value or malformed; stop parsing this header value.
 				continue loop
 			}
@@ -316,6 +359,14 @@ loop:
 				}
 				pName := strings.ToLower(paramStr[:eqIdx])
 				pValue := paramStr[eqIdx+1:]
+				if pValue == "" && len(s) > 0 && s[0] == '"' {
+					// Quoted-string value per RFC 9110 §5.6.4.
+					var ok bool
+					pValue, s, ok = parseQuotedString(s)
+					if !ok {
+						continue loop // malformed quoted-string; discard entry
+					}
+				}
 				v.params = append(v.params, param{name: pName, value: pValue})
 			}
 
